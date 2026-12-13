@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CleanGrab — watermark-free images from Douyin posts</title>
+<style>
+:root{--bg:#0f1117;--card:#1a1e2a;--line:#2a3044;--tx:#eef0f7;--dim:#9aa3b8;--acc:#7c6cf0;--ok:#2fbf71;--warn:#e0a23c}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.55 -apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif}
+main{max-width:960px;margin:0 auto;padding:28px 18px 60px}
+h1{font-size:34px;margin:0 0 4px}h1 .g{color:var(--acc)}
+.sub{color:var(--dim);margin:0 0 18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;margin:16px 0}
+ol{margin:6px 0;padding-left:22px;color:var(--dim)}ol b{color:var(--tx)}
+textarea{width:100%;min-height:150px;background:#12151f;color:var(--tx);border:1px solid var(--line);border-radius:10px;padding:12px;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace}
+.row{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
+button{background:var(--acc);color:#fff;border:0;border-radius:10px;padding:11px 18px;font-size:15px;cursor:pointer}
+button.ghost{background:transparent;border:1px solid var(--line);color:var(--tx)}
+button:disabled{opacity:.45;cursor:default}
+#meta{color:var(--dim);margin:4px 0 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px;margin-top:14px}
+figure{margin:0;background:#12151f;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+figure img{width:100%;height:200px;object-fit:cover;display:block;background:#000}
+figcaption{padding:10px 12px;font-size:13px;color:var(--dim)}
+.tag{display:inline-block;padding:1px 8px;border-radius:99px;font-size:12px;margin-right:6px}
+.clean{background:rgba(47,191,113,.16);color:var(--ok)}.wm{background:rgba(224,162,60,.16);color:var(--warn)}
+.cat{background:rgba(124,108,240,.18);color:#b7adff}
+figcaption a{color:var(--acc);text-decoration:none;margin-right:12px}
+footer{color:var(--dim);font-size:13px;margin-top:26px}
+</style>
+</head>
+<body>
+<main>
+<h1>Clean<span class="g">Grab</span> 🧲</h1>
+<p class="sub">Pull the clean, watermark-free originals out of a Douyin (TikTok CN) image post — no screenshots, no watermark stamps. Everything runs in your browser; pasted text never leaves this page.<br>把抖音图文帖里的无水印原图拎出来，不用截图。纯浏览器本地解析，粘贴内容不上传。</p>
+
+<div class="card">
+<b>How it works / 怎么用</b>
+<ol>
+<li>Open a Douyin parser demo (e.g. <b>demo.douyin.wtf</b>), paste the post's share link, run it.</li>
+<li>Copy the JSON it returns and paste it below — or just hit <b>Try the sample</b>.</li>
+<li>Clean originals come first, watermarked copies are flagged and sunk to the back. Save any image, or grab all clean ones at once.</li>
+</ol>
+<textarea id="input" placeholder='Paste parser JSON here… 把解析返回的 JSON 粘贴到这里'></textarea>
+<div class="row">
+<button id="go">Extract images / 提取图片</button>
+<button id="sample" class="ghost">Try the sample / 载入示例</button>
+<button id="dlall" class="ghost" disabled>Download all clean / 下载全部无水印</button>
+<button id="clear" class="ghost">Clear / 清空</button>
+</div>
+<p id="meta"></p>
+<div class="grid" id="grid"></div>
+</div>
+
+<footer>Built for Merry Shipmas (Open Build). Parser logic verified against real Douyin posts: recursive JSON walk, <code>url_list</code> = clean copy vs <code>download_url_list</code> = watermarked copy, path-based classification (post / cover / avatar), regex sweep fallback for non-JSON text. Please only reuse content you have the rights to.</footer>
+</main>
+<script>
+// Extraction of images out of Douyin parser output.
+//
+// Ported 1:1 from the parser the user verified against real posts in the
+// previous version of this tool: a recursive walk over the parsed JSON
+// (url_list = clean copy, download_url_list = watermarked copy), path-based
+// classification into post / cover / avatar / other, then a regex sweep
+// over the raw text to catch anything the walk missed or any non-JSON
+// input. Pure and synchronous — the pasted text never leaves the page.
+class Collector {
+    map = new Map();
+    list = [];
+    add(url, path, meta, force = false) {
+        const trimmed = url.trim();
+        if (!force && !isImageUrl(trimmed))
+            return;
+        if (!/^https?:\/\//i.test(trimmed))
+            return;
+        const p = (path || "").toLowerCase();
+        const isDownload = Boolean(meta?.download) ||
+            /download/.test(p) ||
+            /watermark=1|dy-watermark|watermark/i.test(trimmed);
+        let cat = "other";
+        if (/avatar/.test(p) || /avatar/.test(trimmed))
+            cat = "avatar";
+        else if (/(^|\.)images?(\.|$|\[)|image_list|photos?/.test(p))
+            cat = "post";
+        else if (/cover|video/.test(p))
+            cat = "cover";
+        const existing = this.map.get(trimmed);
+        if (existing) {
+            // Upgrade: keep dimensions, prefer the post category, and a single
+            // clean copy anywhere clears the watermark flag.
+            if (meta?.w && !existing.w) {
+                existing.w = meta.w;
+                existing.h = meta.h;
+            }
+            if (cat === "post")
+                existing.cat = "post";
+            if (!isDownload)
+                existing.watermark = false;
+            return;
+        }
+        const item = {
+            url: trimmed,
+            cat,
+            watermark: isDownload,
+            w: meta ? meta.w : null,
+            h: meta ? meta.h : null,
+            order: this.list.length,
+        };
+        this.map.set(trimmed, item);
+        this.list.push(item);
+    }
+}
+function cleanText(t) {
+    return t
+        .replace(/\\\//g, "/")
+        .replace(/\\u0026/gi, "&")
+        .replace(/&amp;/g, "&");
+}
+function isImageUrl(u) {
+    if (!/^https?:\/\//i.test(u))
+        return false;
+    if (/\.(jpe?g|png|webp|gif|bmp|avif)([?~]|$)/i.test(u))
+        return true;
+    // Douyin / ByteDance image CDN URLs often have no plain extension
+    if (/(douyinpic\.com|byteimg\.com|ibyteimg\.com|snssdk\.com)/i.test(u) &&
+        /(tos-cn|tplv|aweme|image|avatar|cover)/i.test(u))
+        return true;
+    return false;
+}
+function extOf(u) {
+    const m = u.match(/\.(jpe?g|png|webp|gif|bmp)/i);
+    if (m?.[1])
+        return m[1].toLowerCase().replace("jpeg", "jpg");
+    if (/\.webp/i.test(u) || /format=webp|tplv[^?]*webp/i.test(u))
+        return "webp";
+    return "jpg";
+}
+function hostOf(u) {
+    try {
+        return new URL(u).hostname
+            .replace(/^p\d+(-sign)?\./, "p*.")
+            .replace(/^.*?(douyinpic\.com|byteimg\.com)$/, "$1");
+    }
+    catch {
+        return "";
+    }
+}
+function walk(node, path, out) {
+    if (node == null)
+        return;
+    if (typeof node === "string") {
+        if (isImageUrl(node))
+            out.add(node, path, null);
+        return;
+    }
+    if (Array.isArray(node)) {
+        for (const child of node)
+            walk(child, path, out);
+        return;
+    }
+    if (typeof node === "object") {
+        const obj = node;
+        // An image object: has url_list / uri plus (usually) width & height
+        const w = typeof obj.width === "number" ? obj.width : null;
+        const h = typeof obj.height === "number" ? obj.height : null;
+        if (Array.isArray(obj.url_list)) {
+            for (const u of obj.url_list) {
+                if (typeof u === "string" && /^https?:\/\//i.test(u))
+                    out.add(u, path, { w, h, download: false }, true);
+            }
+        }
+        if (Array.isArray(obj.download_url_list)) {
+            for (const u of obj.download_url_list) {
+                if (typeof u === "string" && /^https?:\/\//i.test(u))
+                    out.add(u, path, { w, h, download: true }, true);
+            }
+        }
+        if (typeof obj.url === "string" &&
+            isImageUrl(obj.url) &&
+            (w || /image|avatar|cover|photo/i.test(path))) {
+            out.add(obj.url, path, { w, h, download: false });
+        }
+        for (const key of Object.keys(obj)) {
+            if (key === "url_list" || key === "download_url_list")
+                continue;
+            walk(obj[key], path ? `${path}.${key}` : key, out);
+        }
+    }
+}
+function regexSweep(text, out) {
+    const re = /https?:\/\/[^\s"'<>\\\)\],]+/g;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+        const u = m[0].replace(/[}\].,;]+$/, "");
+        if (isImageUrl(u))
+            out.add(u, "", null);
+    }
+}
+function findPostInfo(node, depth) {
+    if (!node || typeof node !== "object" || depth > 9)
+        return null;
+    const obj = node;
+    const desc = obj.desc ?? obj.title ?? obj.caption;
+    let author = null;
+    if (obj.author && typeof obj.author === "object") {
+        const a = obj.author;
+        const name = a.nickname ?? a.name;
+        if (typeof name === "string")
+            author = name;
+    }
+    if (typeof desc === "string" && desc.length > 1) {
+        return { desc, author };
+    }
+    for (const key of Object.keys(obj)) {
+        const found = findPostInfo(obj[key], depth + 1);
+        if (found)
+            return found;
+    }
+    return null;
+}
+function parseInput(raw) {
+    const text = cleanText(raw);
+    const out = new Collector();
+    let parsed = null;
+    try {
+        parsed = JSON.parse(text.trim());
+    }
+    catch {
+        /* fall through to the brace-slice attempt */
+    }
+    if (!parsed) {
+        const s = text.indexOf("{");
+        const e = text.lastIndexOf("}");
+        if (s >= 0 && e > s) {
+            try {
+                parsed = JSON.parse(text.slice(s, e + 1));
+            }
+            catch {
+                /* not JSON at all — the regex sweep still applies */
+            }
+        }
+    }
+    let postInfo = null;
+    if (parsed) {
+        walk(parsed, "", out);
+        postInfo = findPostInfo(parsed, 0);
+    }
+    regexSweep(text, out); // catch anything the walk missed / non-JSON text
+    const items = out.list;
+    // Post images first (original order), then cover, avatar, other;
+    // watermark copies sink within their group.
+    const rank = { post: 0, cover: 1, avatar: 2, other: 3 };
+    items.sort((a, b) => {
+        if (rank[a.cat] !== rank[b.cat])
+            return rank[a.cat] - rank[b.cat];
+        if (a.watermark !== b.watermark)
+            return a.watermark ? 1 : -1;
+        return a.order - b.order;
+    });
+    return {
+        items: items.map(({ url, cat, watermark, w, h }) => ({ url, cat, watermark, w, h })),
+        postInfo,
+    };
+}
+function catLabel(c) {
+    return c === "post"
+        ? "帖子图"
+        : c === "avatar"
+            ? "头像"
+            : c === "cover"
+                ? "封面"
+                : "其他";
+}
+function filenameFor(it, idx) {
+    let base = `douyin-${idx + 1}`;
+    if (it.w && it.h)
+        base += `-${it.w}x${it.h}`;
+    if (it.watermark)
+        base += "-watermark";
+    return `${base}.${extOf(it.url)}`;
+}
+/** The demo payload behind 「载入示例试试」 (same one v1 shipped). */
+const SAMPLE_INPUT = JSON.stringify({
+    code: 0,
+    msg: "success",
+    data: {
+        aweme_id: "7300000000000000000",
+        desc: "Sample post: a very good dog (demo data — try the tool with it)",
+        author: {
+            nickname: "Sample Author",
+            avatar_thumb: {
+                url_list: ["https://picsum.photos/id/1025/200/200"],
+                width: 200,
+                height: 200,
+            },
+        },
+        images: [
+            {
+                uri: "tos-cn-i-sample1",
+                width: 1080,
+                height: 1440,
+                url_list: ["https://picsum.photos/id/237/1080/1440"],
+                download_url_list: ["https://picsum.photos/id/237/1080/1440?grayscale"],
+            },
+            {
+                uri: "tos-cn-i-sample2",
+                width: 1080,
+                height: 1080,
+                url_list: ["https://picsum.photos/id/1025/1080/1080"],
+                download_url_list: ["https://picsum.photos/id/1025/1080/1080?grayscale"],
+            },
+            {
+                uri: "tos-cn-i-sample3",
+                width: 1200,
+                height: 900,
+                url_list: ["https://picsum.photos/id/1060/1200/900"],
+            },
+        ],
+        video: {
+            cover: {
+                url_list: ["https://picsum.photos/id/1015/1080/1080"],
+                width: 1080,
+                height: 1080,
+            },
+        },
+    },
+}, null, 2);
+
+const $=id=>document.getElementById(id);
+const CAT={post:"Post image 帖子图",cover:"Cover 封面",avatar:"Avatar 头像",other:"Other 其他"};
+let lastClean=[];
+function render(res){
+  const grid=$("grid");grid.innerHTML="";
+  const clean=res.items.filter(i=>!i.watermark);
+  lastClean=clean;
+  $("dlall").disabled=!clean.length;
+  const info=res.postInfo?` · “${res.postInfo.desc}”${res.postInfo.author?" — "+res.postInfo.author:""}`:"";
+  $("meta").textContent=res.items.length?`Found ${res.items.length} images, ${clean.length} clean${info}`:"No images found — check the pasted text. 没找到图片，检查一下粘贴内容。";
+  res.items.forEach((it,idx)=>{
+    const f=document.createElement("figure");
+    const img=document.createElement("img");img.src=it.url;img.loading="lazy";img.alt="";
+    const cap=document.createElement("figcaption");
+    const size=it.w&&it.h?`${it.w}×${it.h}`:"";
+    cap.innerHTML=`<span class="tag ${it.watermark?"wm":"clean"}">${it.watermark?"Watermarked 有水印":"Clean 无水印"}</span><span class="tag cat">${CAT[it.cat]}</span> ${size}<br>`;
+    const save=document.createElement("a");save.href=it.url;save.target="_blank";save.rel="noopener";save.textContent="Open original 打开原图";
+    const copy=document.createElement("a");copy.href="#";copy.textContent="Copy link 复制链接";
+    copy.onclick=e=>{e.preventDefault();navigator.clipboard&&navigator.clipboard.writeText(it.url);copy.textContent="Copied ✓";setTimeout(()=>copy.textContent="Copy link 复制链接",1200);};
+    cap.append(save,copy);f.append(img,cap);grid.append(f);
+  });
+}
+$("go").onclick=()=>render(parseInput($("input").value));
+$("sample").onclick=()=>{$("input").value=SAMPLE_INPUT;render(parseInput(SAMPLE_INPUT));};
+$("clear").onclick=()=>{$("input").value="";$("grid").innerHTML="";$("meta").textContent="";$("dlall").disabled=true;};
+$("dlall").onclick=()=>{lastClean.forEach((it,i)=>setTimeout(()=>window.open(it.url,"_blank"),i*350));};
+</script>
+</body>
+</html>
