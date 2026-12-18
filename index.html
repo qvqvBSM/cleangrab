@@ -250,10 +250,10 @@ function parseInput(raw) {
     // watermark copies sink within their group.
     const rank = { post: 0, cover: 1, avatar: 2, other: 3 };
     items.sort((a, b) => {
-        if (rank[a.cat] !== rank[b.cat])
-            return rank[a.cat] - rank[b.cat];
         if (a.watermark !== b.watermark)
             return a.watermark ? 1 : -1;
+        if (rank[a.cat] !== rank[b.cat])
+            return rank[a.cat] - rank[b.cat];
         return a.order - b.order;
     });
     return {
